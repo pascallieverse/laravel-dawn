@@ -84,6 +84,11 @@ class DawnRunJobCommand extends Command
 
             return 0;
         } catch (\Throwable $e) {
+            // Last attempt: run the job's failed() hook + JobFailed event.
+            if (isset($job) && $job instanceof DawnJob) {
+                $job->failIfFinalAttempt($e);
+            }
+
             $this->removeLogCapture($handler);
 
             $result = [

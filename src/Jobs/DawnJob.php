@@ -75,4 +75,49 @@ class DawnJob extends Job implements JobContract
         parent::release($delay);
         $this->releaseDelay = (int) $delay;
     }
+
+    /**
+     * Whether Dawn will not retry this job after it throws: no attempts left
+     * (the job's maxTries, else the supervisor's tries) or retryUntil passed.
+     * Mirrors JobPayload::can_retry in the Rust core, which gets the
+     * supervisor's tries to PHP through DAWN_DEFAULT_TRIES.
+     */
+    public function isFinalAttempt(): bool
+    {
+        $payload = $this->payload();
+
+        $retryUntil = $payload['retryUntil'] ?? null;
+        if (is_numeric($retryUntil) && microtime(true) > (float) $retryUntil) {
+            return true;
+        }
+
+        $maxTries = $payload['maxTries'] ?? null;
+        if (! is_numeric($maxTries)) {
+            $default = getenv('DAWN_DEFAULT_TRIES');
+            $maxTries = is_numeric($default) ? $default : 3;
+        }
+        $maxTries = (int) $maxTries;
+
+        // 0 = unlimited tries
+        return $maxTries > 0 && $this->attempts() >= $maxTries;
+    }
+
+    /**
+     * On the final attempt, fail the job the way Laravel's worker does: call
+     * the job's failed() method and dispatch JobFailed. Dawn decides retries
+     * in Rust, so without this failed() hooks never ran.
+     */
+    public function failIfFinalAttempt(\Throwable $e): void
+    {
+        if ($this->hasFailed() || $this->isReleased() || ! $this->isFinalAttempt()) {
+            return;
+        }
+
+        try {
+            $this->fail($e);
+        } catch (\Throwable $hookError) {
+            // A failing failed() hook must not hide the job's own exception.
+            report($hookError);
+        }
+    }
 }

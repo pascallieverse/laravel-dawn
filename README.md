@@ -92,6 +92,12 @@ Or split into separate supervisors:
 
 All other options have sensible defaults and are documented in the config file.
 
+### Timeouts, tries and failed jobs
+
+- A job runs for at most its own `$timeout`, else the supervisor's `timeout`. While a worker runs it, the job stays reserved for that long plus two minutes, so a long job is never handed to a second worker. Only a job whose worker died (crash, kill, restart) is put back on the queue, and that lost run counts as an attempt.
+- Tries come from the job's `$tries`, else the supervisor's `tries` (default 3; `0` = unlimited), and `retryUntil()` is honoured. A job that has no attempts left is recorded as failed and is not retried, also when its worker died.
+- On the final attempt Dawn calls the job's `failed()` method and dispatches Laravel's `JobFailed` event, like `queue:work` does. It cannot call `failed()` for a job whose PHP process was killed (timeout, crash), because no PHP is left to run it.
+
 ### Environment Overrides
 
 Override supervisor settings per environment:
@@ -349,7 +355,8 @@ If you need to change the prefix after install, update `DAWN_PREFIX` in `.env` a
 | `dawn:status` | Show supervisor status |
 | `dawn:pause` | Pause queue processing |
 | `dawn:continue` | Resume queue processing |
-| `dawn:terminate` | Gracefully stop the supervisor |
+| `dawn:terminate` | Gracefully stop this app's Dawn (`--wait` blocks until the processes it signalled have exited; a fresh Dawn started by Supervisor does not count). Dawn processes of other apps on the same server are left alone |
+| `dawn:restart` | Restart the warm workers after their current job, without stopping Dawn (picks up new application code) |
 | `dawn:snapshot` | Take a metrics snapshot |
 | `dawn:clear-metrics` | Clear stored metrics |
 | `dawn:purge` | Purge all Dawn data from Redis |

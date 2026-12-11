@@ -168,6 +168,11 @@ class DawnLoopCommand extends Command
         } catch (\Throwable $e) {
             $runtimeMs = (int) ((hrtime(true) - $startTime) / 1_000_000);
 
+            // Last attempt: run the job's failed() hook + JobFailed event.
+            if (isset($job) && $job instanceof DawnJob) {
+                $job->failIfFinalAttempt($e);
+            }
+
             // Log the failure via Laravel's logger (captured by the handler)
             $jobName = $payload['displayName'] ?? $payload['data']['commandName'] ?? 'Unknown';
             \Illuminate\Support\Facades\Log::error("[Dawn] Job failed: {$jobName}", [

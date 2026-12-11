@@ -255,6 +255,7 @@ class DawnServiceProvider extends ServiceProvider
                 Console\Commands\PauseCommand::class,
                 Console\Commands\ContinueCommand::class,
                 Console\Commands\TerminateCommand::class,
+                Console\Commands\RestartCommand::class,
                 Console\Commands\StatusCommand::class,
                 Console\Commands\SnapshotCommand::class,
                 Console\Commands\ClearMetricsCommand::class,

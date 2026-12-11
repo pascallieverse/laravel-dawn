@@ -21,8 +21,13 @@ class TerminateCommand extends Command
         MasterSupervisorRepository $masters,
         RedisFactory $redis,
     ): int {
+        // Remember what we signal, so --wait waits for exactly these and not
+        // for the fresh master a process manager (supervisor) starts at once.
+        $targetMasters = $masters->names();
+        $targetPids = iterator_to_array($this->enumerateDawnBinaryPids((int) getmypid()), false);
+
         $signalled = $this->signalRegisteredMasters($masters, $commands, $redis);
-        $signalled += $this->signalLocalOrphans();
+        $signalled += $this->signalLocalOrphans($targetPids);
 
         if ($signalled === 0) {
             $this->warn('No Dawn supervisors found to terminate.');
@@ -33,7 +38,7 @@ class TerminateCommand extends Command
         if ($this->option('wait')) {
             $timeout = max(1, (int) $this->option('timeout'));
 
-            if (! $this->waitForShutdown($masters, $timeout)) {
+            if (! $this->waitForShutdown($masters, $timeout, $targetMasters, $targetPids)) {
                 $this->error("Dawn supervisors did not terminate within {$timeout}s.");
 
                 return 1;
@@ -98,16 +103,16 @@ class TerminateCommand extends Command
      *
      * Linux-only; relies on procfs. No-op on other platforms.
      */
-    protected function signalLocalOrphans(): int
+    protected function signalLocalOrphans(?array $pids = null): int
     {
         if (! is_dir('/proc')) {
             return 0;
         }
 
         $signalled = 0;
-        $selfPid = (int) getmypid();
+        $pids ??= iterator_to_array($this->enumerateDawnBinaryPids((int) getmypid()), false);
 
-        foreach ($this->enumerateDawnBinaryPids($selfPid) as $pid) {
+        foreach ($pids as $pid) {
             if ($this->kill($pid)) {
                 $signalled++;
             }
@@ -120,19 +125,19 @@ class TerminateCommand extends Command
      * Poll until no masters remain registered and no local dawn binaries are
      * running, or the timeout elapses. Returns true on clean shutdown.
      */
-    protected function waitForShutdown(MasterSupervisorRepository $masters, int $timeout): bool
-    {
+    protected function waitForShutdown(
+        MasterSupervisorRepository $masters,
+        int $timeout,
+        ?array $targetMasters = null,
+        ?array $targetPids = null,
+    ): bool {
         $deadline = microtime(true) + $timeout;
-        $selfPid = (int) getmypid();
+        $targetMasters ??= $masters->names();
+        $targetPids ??= iterator_to_array($this->enumerateDawnBinaryPids((int) getmypid()), false);
 
         while (microtime(true) < $deadline) {
-            $registered = ! empty($masters->names());
-
-            $localRunning = false;
-            foreach ($this->enumerateDawnBinaryPids($selfPid) as $_) {
-                $localRunning = true;
-                break;
-            }
+            $registered = array_intersect($targetMasters, $masters->names()) !== [];
+            $localRunning = array_filter($targetPids, fn (int $pid) => $this->processAlive($pid)) !== [];
 
             if (! $registered && ! $localRunning) {
                 return true;
@@ -142,6 +147,60 @@ class TerminateCommand extends Command
         }
 
         return false;
+    }
+
+    protected function processAlive(int $pid): bool
+    {
+        if (is_dir('/proc')) {
+            return is_dir("/proc/{$pid}");
+        }
+
+        return function_exists('posix_kill') && @posix_kill($pid, 0);
+    }
+
+    /**
+     * Only this application's Dawn: its binary lives under, or it was started
+     * from, this app. Before, every `dawn-*` binary on the host was signalled,
+     * so one app's terminate (or a deploy hook run as root) stopped the Dawn
+     * of every other app on the server.
+     */
+    protected function belongsToThisApp(int $pid, string $argv0): bool
+    {
+        $cwd = @readlink("/proc/{$pid}/cwd") ?: '';
+
+        foreach ($this->appRoots() as $root) {
+            foreach ([$argv0, $cwd] as $path) {
+                if ($path !== '' && ($path === $root || str_starts_with($path, $root . '/'))) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * base_path(), its real path, and for zero-downtime layouts
+     * (<site>/releases/<n>) the site root, because a Dawn started from an
+     * older release runs as <site>/current/vendor/... with cwd releases/<old>.
+     */
+    protected function appRoots(): array
+    {
+        $base = rtrim(base_path(), '/');
+        $roots = [$base];
+
+        if (($real = realpath($base)) !== false) {
+            $roots[] = $real;
+        }
+
+        foreach ($roots as $root) {
+            $parent = dirname($root);
+            if (basename($parent) === 'releases') {
+                $roots[] = dirname($parent);
+            }
+        }
+
+        return array_values(array_unique($roots));
     }
 
     /**
@@ -174,7 +233,8 @@ class TerminateCommand extends Command
 
             // Match the distributed binaries (dawn-linux-x64, dawn-linux-arm64)
             // and the plain `dawn` name (used in dev or when renamed).
-            if (str_starts_with($basename, 'dawn-') || $basename === 'dawn') {
+            if ((str_starts_with($basename, 'dawn-') || $basename === 'dawn')
+                && $this->belongsToThisApp($pid, $argv0)) {
                 yield $pid;
             }
         }
